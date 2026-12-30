@@ -346,23 +346,6 @@ class Handler(BaseHTTPRequestHandler):
                              "mime_type": mime_type, "size": len(image_data),
                              "url": f"/image/{image_id}"})
             return
-        if parsed.path == "/image":
-            image_id = (qs.get("id", [""])[0] or "").strip()
-            if not image_id:
-                self._json(400, {"ok": False, "error": "id is required"})
-                return
-            conn = db()
-            row = conn.execute("SELECT file_path FROM images WHERE id = ?", (image_id,)).fetchone()
-            cur = conn.execute("DELETE FROM images WHERE id = ?", (image_id,))
-            conn.commit()
-            conn.close()
-            if row:
-                try:
-                    os.remove(row[0])
-                except OSError:
-                    pass
-            self._json(200, {"ok": True, "id": image_id, "deleted": bool(cur.rowcount)})
-            return
         if parsed.path == "/log":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -437,6 +420,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         parsed = urlparse(self.path)
         qs = parse_qs(parsed.query)
+        if parsed.path == "/image":
+            image_id = (qs.get("id", [""])[0] or "").strip()
+            if not image_id:
+                self._json(400, {"ok": False, "error": "id is required"})
+                return
+            conn = db()
+            row = conn.execute("SELECT file_path FROM images WHERE id = ?", (image_id,)).fetchone()
+            cur = conn.execute("DELETE FROM images WHERE id = ?", (image_id,))
+            conn.commit()
+            conn.close()
+            if row:
+                try:
+                    os.remove(row[0])
+                except OSError:
+                    pass
+            self._json(200, {"ok": True, "id": image_id, "deleted": bool(cur.rowcount)})
+            return
         if parsed.path == "/log":
             raw_id = (qs.get("id", [""])[0] or "").strip()
             try:
