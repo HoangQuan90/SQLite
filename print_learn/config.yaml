@@ -1,5 +1,5 @@
 name: Print Learn Server
-version: "1.3.0"
+version: "1.4.0"
 slug: print_learn
 description: Kho ma loi va hinh anh tu hoc cho Zalo Print Bot (SQLite + API cong 8765)
 arch:
