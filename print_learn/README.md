@@ -1,4 +1,4 @@
-# Print Learn Server 1.3.0
+# Print Learn Server 1.4.0
 
 Kho mã lỗi tự học và lưu hình ảnh cho Zalo Print Bot.
 
