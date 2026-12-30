@@ -27,6 +27,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.error import URLError, HTTPError
 
 VN_TZ = timezone(timedelta(hours=7))
 
@@ -290,6 +292,80 @@ class Handler(BaseHTTPRequestHandler):
         if not self._guard():
             return
         parsed = urlparse(self.path)
+        if parsed.path == "/image/from-url":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length) or b"{}")
+            except Exception:
+                self._json(400, {"ok": False, "error": "invalid json"})
+                return
+            image_url = str(payload.get("url", "")).strip()
+            parsed_url = urlparse(image_url)
+            if parsed_url.scheme != "https" or (parsed_url.hostname or "").lower() != "photo-stal-13.zdn.vn":
+                self._json(400, {"ok": False, "error": "image URL host is not allowed"})
+                return
+            class NoRedirect(HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+            try:
+                request = Request(image_url, headers={"User-Agent": "PrintLearnImageFetcher/1.0", "Accept": "image/jpeg,image/png,image/gif,image/webp"})
+                with build_opener(NoRedirect).open(request, timeout=15) as response:
+                    content_length = response.headers.get("Content-Length")
+                    if content_length and int(content_length) > MAX_IMAGE_BYTES:
+                        self._json(413, {"ok": False, "error": "image exceeds 10 MB"})
+                        return
+                    image_data = response.read(MAX_IMAGE_BYTES + 1)
+            except (HTTPError, URLError, TimeoutError, ValueError) as exc:
+                self._json(502, {"ok": False, "error": f"could not fetch image: {exc}"})
+                return
+            if not image_data or len(image_data) > MAX_IMAGE_BYTES:
+                self._json(413 if len(image_data) > MAX_IMAGE_BYTES else 400,
+                           {"ok": False, "error": "image size must be between 1 byte and 10 MB"})
+                return
+            signatures = (
+                (b"\xff\xd8\xff", "image/jpeg", ".jpg"),
+                (b"\x89PNG\r\n\x1a\n", "image/png", ".png"),
+                (b"GIF87a", "image/gif", ".gif"),
+                (b"GIF89a", "image/gif", ".gif"),
+            )
+            detected = next((item for item in signatures if image_data.startswith(item[0])), None)
+            if not detected and len(image_data) >= 12 and image_data[:4] == b"RIFF" and image_data[8:12] == b"WEBP":
+                detected = (b"RIFF", "image/webp", ".webp")
+            if not detected:
+                self._json(415, {"ok": False, "error": "URL did not return a supported image"})
+                return
+            _, mime_type, extension = detected
+            image_id = uuid.uuid4().hex
+            filename = os.path.basename(str(payload.get("filename", "zalo-image" + extension)).replace("\\", "/"))[:180]
+            filename = filename or ("zalo-image" + extension)
+            group_id = str(payload.get("group_id", "")).strip()
+            title = str(payload.get("title", "")).strip()
+            os.makedirs(IMAGE_DIR, exist_ok=True)
+            file_path = os.path.join(IMAGE_DIR, image_id + extension)
+            try:
+                with open(file_path + ".tmp", "xb") as image_file:
+                    image_file.write(image_data)
+                os.replace(file_path + ".tmp", file_path)
+                conn = db()
+                conn.execute(
+                    "INSERT INTO images(id, filename, mime_type, size, file_path, code, group_id, log_id, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (image_id, filename, mime_type, len(image_data), file_path, "", group_id, None, now_iso())
+                )
+                conn.commit()
+                conn.close()
+            except Exception as exc:
+                for candidate in (file_path, file_path + ".tmp"):
+                    try:
+                        os.remove(candidate)
+                    except OSError:
+                        pass
+                self._json(500, {"ok": False, "error": f"could not save image: {exc}"})
+                return
+            self._json(201, {"ok": True, "id": image_id, "filename": filename,
+                             "title": title, "group_id": group_id,
+                             "mime_type": mime_type, "size": len(image_data),
+                             "url": f"/image/{image_id}"})
+            return
         if parsed.path == "/image":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
