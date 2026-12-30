@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sqlite3
+import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -32,6 +33,8 @@ VN_TZ = timezone(timedelta(hours=7))
 DB_PATH = os.environ.get("PRINT_DB_PATH", "./print_learn.db")
 TOKEN = os.environ.get("PRINT_BOT_TOKEN", "")
 PORT = int(os.environ.get("PRINT_BOT_PORT", "8765"))
+IMAGE_DIR = os.environ.get("PRINT_IMAGE_DIR", "/data/images")
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 def db():
@@ -63,6 +66,19 @@ def db():
                machine TEXT DEFAULT '',
                note TEXT DEFAULT '',
                group_id TEXT DEFAULT '',
+               created_at TEXT NOT NULL
+           )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS images (
+               id TEXT PRIMARY KEY,
+               filename TEXT NOT NULL,
+               mime_type TEXT NOT NULL,
+               size INTEGER NOT NULL,
+               file_path TEXT NOT NULL,
+               code TEXT DEFAULT '',
+               group_id TEXT DEFAULT '',
+               log_id INTEGER,
                created_at TEXT NOT NULL
            )"""
     )
@@ -119,6 +135,55 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
         if parsed.path == "/health":
             self._json(200, {"ok": True})
+            return
+        if parsed.path == "/images":
+            code = (qs.get("code", [""])[0] or "").strip().upper()
+            group_id = (qs.get("group_id", [""])[0] or "").strip()
+            conn = db()
+            sql = "SELECT id, filename, mime_type, size, code, group_id, log_id, created_at FROM images WHERE 1=1"
+            args = []
+            if code:
+                sql += " AND code = ?"
+                args.append(code)
+            if group_id:
+                sql += " AND group_id = ?"
+                args.append(group_id)
+            sql += " ORDER BY created_at DESC LIMIT 200"
+            rows = conn.execute(sql, args).fetchall()
+            conn.close()
+            self._json(200, {"count": len(rows), "items": [
+                {"id": r[0], "filename": r[1], "mime_type": r[2], "size": r[3],
+                 "code": r[4], "group_id": r[5], "log_id": r[6],
+                 "created_at": r[7], "url": f"/image/{r[0]}"}
+                for r in rows
+            ]})
+            return
+        if parsed.path.startswith("/image/"):
+            image_id = parsed.path.rsplit("/", 1)[-1]
+            conn = db()
+            row = conn.execute(
+                "SELECT filename, mime_type, file_path FROM images WHERE id = ?", (image_id,)
+            ).fetchone()
+            conn.close()
+            if not row:
+                self._json(404, {"ok": False, "error": "image not found"})
+                return
+            try:
+                with open(row[2], "rb") as image_file:
+                    body = image_file.read(MAX_IMAGE_BYTES + 1)
+            except OSError:
+                self._json(404, {"ok": False, "error": "image file missing"})
+                return
+            if len(body) > MAX_IMAGE_BYTES:
+                self._json(500, {"ok": False, "error": "stored image exceeds size limit"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", row[1])
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Disposition", f'inline; filename="{row[0]}"')
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
             return
         if parsed.path == "/lookup":
             code = (qs.get("code", [""])[0] or "").strip().upper()
@@ -225,6 +290,79 @@ class Handler(BaseHTTPRequestHandler):
         if not self._guard():
             return
         parsed = urlparse(self.path)
+        if parsed.path == "/image":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            if length <= 0 or length > MAX_IMAGE_BYTES:
+                self._json(413 if length > MAX_IMAGE_BYTES else 400,
+                           {"ok": False, "error": "image size must be between 1 byte and 10 MB"})
+                return
+            image_data = self.rfile.read(length)
+            signatures = (
+                (b"\xff\xd8\xff", "image/jpeg", ".jpg"),
+                (b"\x89PNG\r\n\x1a\n", "image/png", ".png"),
+                (b"GIF87a", "image/gif", ".gif"),
+                (b"GIF89a", "image/gif", ".gif"),
+            )
+            detected = next((item for item in signatures if image_data.startswith(item[0])), None)
+            if not detected and len(image_data) >= 12 and image_data[:4] == b"RIFF" and image_data[8:12] == b"WEBP":
+                detected = (b"RIFF", "image/webp", ".webp")
+            if not detected:
+                self._json(415, {"ok": False, "error": "only JPEG, PNG, GIF and WebP images are supported"})
+                return
+            _, mime_type, extension = detected
+            image_id = uuid.uuid4().hex
+            filename = os.path.basename((self.headers.get("X-Image-Name", "image" + extension)).replace("\\", "/"))[:180]
+            filename = filename or ("image" + extension)
+            os.makedirs(IMAGE_DIR, exist_ok=True)
+            file_path = os.path.join(IMAGE_DIR, image_id + extension)
+            try:
+                with open(file_path + ".tmp", "xb") as image_file:
+                    image_file.write(image_data)
+                os.replace(file_path + ".tmp", file_path)
+                conn = db()
+                conn.execute(
+                    "INSERT INTO images(id, filename, mime_type, size, file_path, code, group_id, log_id, created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    (image_id, filename, mime_type, len(image_data), file_path,
+                     (self.headers.get("X-Image-Code", "") or "").strip().upper(),
+                     (self.headers.get("X-Image-Group", "") or "").strip(),
+                     int(self.headers["X-Image-Log-Id"]) if self.headers.get("X-Image-Log-Id", "").isdigit() else None,
+                     now_iso())
+                )
+                conn.commit()
+                conn.close()
+            except Exception as exc:
+                for candidate in (file_path, file_path + ".tmp"):
+                    try:
+                        os.remove(candidate)
+                    except OSError:
+                        pass
+                self._json(500, {"ok": False, "error": f"could not save image: {exc}"})
+                return
+            self._json(201, {"ok": True, "id": image_id, "filename": filename,
+                             "mime_type": mime_type, "size": len(image_data),
+                             "url": f"/image/{image_id}"})
+            return
+        if parsed.path == "/image":
+            image_id = (qs.get("id", [""])[0] or "").strip()
+            if not image_id:
+                self._json(400, {"ok": False, "error": "id is required"})
+                return
+            conn = db()
+            row = conn.execute("SELECT file_path FROM images WHERE id = ?", (image_id,)).fetchone()
+            cur = conn.execute("DELETE FROM images WHERE id = ?", (image_id,))
+            conn.commit()
+            conn.close()
+            if row:
+                try:
+                    os.remove(row[0])
+                except OSError:
+                    pass
+            self._json(200, {"ok": True, "id": image_id, "deleted": bool(cur.rowcount)})
+            return
         if parsed.path == "/log":
             try:
                 length = int(self.headers.get("Content-Length", "0"))
