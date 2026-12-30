@@ -336,10 +336,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             _, mime_type, extension = detected
             image_id = uuid.uuid4().hex
-            filename = os.path.basename(str(payload.get("filename", "zalo-image" + extension)).replace("\\", "/"))[:180]
-            filename = filename or ("zalo-image" + extension)
+            title = str(payload.get("title", "")).strip().replace("\r", " ").replace("\n", " ")
+            raw_name = str(payload.get("filename") or title or ("zalo-image" + extension))
+            filename = os.path.basename(raw_name.replace("\\", "/")).strip()[:180]
+            filename = re.sub(r'[<>:"/\\\\|?*\\x00-\\x1f]', "_", filename)
+            if not filename:
+                filename = "zalo-image" + extension
+            if not filename.lower().endswith(extension):
+                filename += extension
             group_id = str(payload.get("group_id", "")).strip()
-            title = str(payload.get("title", "")).strip()
             os.makedirs(IMAGE_DIR, exist_ok=True)
             file_path = os.path.join(IMAGE_DIR, image_id + extension)
             try:
