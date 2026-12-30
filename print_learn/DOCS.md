@@ -16,7 +16,7 @@ liệu của add-on, tồn tại qua restart và được đưa vào backup add-
 
 ## Lưu và lấy hình ảnh
 
-Gửi nội dung ảnh nhị phân trực tiếp (không Base64) tới `POST /image`:
+Gửi nội dung ảnh nhị phân trực tiếp (không Base64) tới `POST /image` hoặc gửi URL ảnh Zalo qua `POST /image/from-url` (xem ví dụ bên dưới):
 - Header `Content-Type: image/jpeg`, `image/png`, `image/gif` hoặc `image/webp`.
 - Header tùy chọn `X-Image-Name: ten-anh.jpg`.
 - Header tùy chọn `X-Image-Code: E999` để gắn ảnh với mã lỗi.
@@ -49,3 +49,19 @@ dùng trong mạng nội bộ tin cậy.
 ## Home Assistant
 
 Automation gọi add-on qua `http://<IP-LAN-cua-may-HA>:8765`.
+
+### Nhận ảnh trực tiếp từ webhook Zalo
+
+Home Assistant có thể gửi trường `data.content.href` cùng tiêu đề và group ID:
+
+```yaml
+rest_command:
+  print_learn_save_image_url:
+    url: "http://192.168.1.100:8765/image/from-url"
+    method: POST
+    content_type: "application/json"
+    payload: >-
+      {{ {"url": image_url, "title": image_title, "group_id": group_id} | to_json }}
+```
+
+Không gửi `previewThumb` hoặc `thumb`; dùng URL gốc trong `content.href`. API hiện allowlist đúng hostname Zalo đã quan sát trong trace: `photo-stal-13.zdn.vn`. Nếu Zalo thay CDN hostname, cần bổ sung hostname sau khi xác minh.
