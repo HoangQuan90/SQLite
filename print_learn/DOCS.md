@@ -1,23 +1,51 @@
 # Print Learn Server (HAOS add-on)
 
-Kho mã lỗi tự học cho Zalo Print Bot. Dữ liệu SQLite nằm ở `/data/print_learn.db`
-của add-on — bền qua restart, có mặt trong backup của add-on.
+Kho mã lỗi tự học cho Zalo Print Bot. SQLite nằm ở `/data/print_learn.db`;
+ảnh được lưu thành file trong `/data/images`. Cả hai đều nằm trong vùng dữ
+liệu của add-on, tồn tại qua restart và được đưa vào backup add-on.
 
 ## API (cổng 8765)
 
-- `POST /learn` — `{"code": "E999", "text": "...", "group_id": "..."}` thêm hoặc ghi đè 1 mã.
-- `GET /lookup?code=E999` — tra 1 mã.
-- `GET /list` — xem toàn bộ mã đã học (mở bằng trình duyệt).
-- `DELETE /learn?code=E999` — xóa 1 mã đã học.
-- `GET /health` — kiểm tra server sống.
+- `POST /learn` — JSON `{"code":"E999","text":"...","group_id":"..."}`.
+- `GET /lookup?code=E999` — tra một mã.
+- `GET /list` — danh sách mã đã học.
+- `DELETE /learn?code=E999` — xóa mã đã học.
+- `POST /log` — thêm nhật ký sửa chữa.
+- `GET /logs`, `GET /logs.csv` — xem / xuất nhật ký.
+- `GET /health` — kiểm tra server.
 
-## Tùy chọn
+## Lưu và lấy hình ảnh
 
-- `token` — để trống thì ai trong LAN cũng ghi được. Nếu đặt token, phải khai báo
-  cùng token đó trong header `X-Token` của 3 lệnh `rest_command` bên Home Assistant.
+Gửi nội dung ảnh nhị phân trực tiếp (không Base64) tới `POST /image`:
+- Header `Content-Type: image/jpeg`, `image/png`, `image/gif` hoặc `image/webp`.
+- Header tùy chọn `X-Image-Name: ten-anh.jpg`.
+- Header tùy chọn `X-Image-Code: E999` để gắn ảnh với mã lỗi.
+- Header tùy chọn `X-Image-Group: group-id` để gắn ảnh với nhóm Zalo.
+- Header tùy chọn `X-Image-Log-Id: 123` để gắn ảnh với nhật ký sửa chữa.
+- Kích thước tối đa: 10 MB mỗi ảnh.
 
-## Cách Home Assistant gọi
+Ví dụ:
+```bash
+curl -X POST "http://<IP-HA>:8765/image" \
+  -H "Content-Type: image/jpeg" \
+  -H "X-Image-Name: loi-may-in.jpg" \
+  -H "X-Image-Code: E999" \
+  --data-binary "@loi-may-in.jpg"
+```
 
-Automation Print v3 gọi add-on này qua `rest_command` tới địa chỉ
-`http://<IP-LAN-cua-may-HA>:8765` — add-on đã mở cổng 8765 ra máy chủ HAOS,
-và Home Assistant Core trên HAOS chạy host network nên gọi địa chỉ này là tới nơi.
+API trả về `id` và `url`. Dùng `GET /image/<id>` để xem/tải ảnh,
+`GET /images` để liệt kê (có thể lọc bằng `?code=E999` hoặc
+`?group_id=...`), và `DELETE /image?id=<id>` để xóa.
+
+Chỉ chấp nhận ảnh có chữ ký JPEG, PNG, GIF hoặc WebP hợp lệ. File ảnh được
+đặt tên ngẫu nhiên để tránh ghi đè và metadata được lưu trong SQLite.
+
+## Tùy chọn bảo mật
+
+Đặt `token` trong cấu hình add-on. Khi bật token, mọi request API phải gửi
+header `X-Token` tương ứng. Nếu để trống, API không yêu cầu token; chỉ nên
+dùng trong mạng nội bộ tin cậy.
+
+## Home Assistant
+
+Automation gọi add-on qua `http://<IP-LAN-cua-may-HA>:8765`.
